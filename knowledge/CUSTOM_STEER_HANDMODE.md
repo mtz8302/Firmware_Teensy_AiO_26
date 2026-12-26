@@ -6,7 +6,7 @@
 > Aufwand** wieder einbaubar. Der Aufwand wird **hier** und in `tools/custom/` bezahlt -
 > nicht im Kopf.
 
-**Version 1.3.0 · 2026-12-26 · Basis `upstream/main@2551bff` + PR #63 `cff8947` · Firmware 26.6.2**
+**Version 1.4.0 · 2026-12-26 · Basis `upstream/main@2551bff` + PR #63 `cff8947` · Firmware 26.6.2**
 Aenderung 1.1.0: Planung Hand-Mode aufgenommen (Abschnitt 9), Hakenliste verfeinert.
 Aenderung 1.2.0: Entscheidungen 1-4 eingearbeitet (LED aus im AUTO-Hold, Halten = Reibung,
 Halten ab Boot, Halten kommt nach Kickout zurueck), HM5 (`LEDManagerFSM` `STEER_OFF`),
@@ -14,6 +14,9 @@ Waechter gegen Flattern als einziger offener Punkt.
 Aenderung 1.3.0: Kickout-Verhalten neu festgelegt (Lenkung aus bis D2 neu armiert, kein
 automatisches Wiedereinschalten); LED-Befund im Code aufgenommen (heute GELB statt AUS,
 ROT nie gesetzt); offen nur noch LED-Umsetzung + D2-Wirkung in MAN ohne Kickout.
+Aenderung 1.4.0: **Planung abgeschlossen** - letzte zwei Punkte bestaetigt (HM5 "aus"/"rot"
+einbauen, D2 in MAN ohne Kickout wirkungslos); Abschnitt 9.8 ist jetzt die
+Entscheidungstabelle. Umsetzung wartet auf die Hardware (9.9).
 
 ## STAND-Block
 
@@ -419,20 +422,26 @@ Link in `TouchFriendlyHomePage.h` **und** `SimpleHomePage.h` (zwei getrennte Lis
 `KickoutMonitor`, `ADProcessor`, `MotorDriverManager`, `PWMMotorDriver` bleiben unangetastet
 (Entscheidung 2: Halten = Reibung, `setPWM(0)` bleibt wie es ist).
 
-### 9.8 Offene Punkte
+### 9.8 Entscheidungen (Planung abgeschlossen 2026-12-26)
 
-Entschieden (2026-12-26): Halten = Reibung, `PWM 0` bleibt (2); Halten ab Boot = ja (4);
-Kickout -> Lenkung aus bis D2 (ersetzt "Halten kommt automatisch zurueck"); damit ist der
-Flattern-Waechter hinfaellig; LED aus im AUTO-Leerlauf (3) - siehe aber Befund in 9.1.
+Alle Punkte entschieden, **keine offenen Fragen mehr**. Naechster Schritt: Pruefstand (9.9),
+danach Code in der Reihenfolge HM1 -> HM2a-i -> HM5 -> HM3/HM4.
 
-**Noch offen:**
-
-1. **LED "aus"/"rot"**: Der Code setzt heute bei `motorState == DISABLED` GELB
-   (`STEER_READY`), nicht AUS; ROT wird nie gesetzt (Befund in 9.1). Vorschlag: HM5 mit
-   `STEER_OFF` (OFF, SOLID) einbauen und die Zuordnung aus 9.1 anwenden: Kickout bzw. nicht
-   armiert = ROT, AUTO + aus = AUS, MAN armiert = AMBER, AUTO aktiv = GRUEN. Bitte
-   bestaetigen (oder: nur "aus" einbauen, "rot" weglassen).
-2. **D2 in MAN ohne Kickout**: ohne Wirkung (nur nach einem Kickout armieren) - ok?
+| # | Frage | Entscheidung |
+|---|---|---|
+| 4.1 | Polaritaet D3 | GND = MAN, offen/HIGH = AUTO (Failsafe) |
+| 4.2 | Schwellen A12 | `HandModeTuning` in `lib/aio_custom/HandMode.h`, Rohwert im Web |
+| 4.3 | Re-Arm nach MAN->AUTO | Switch-Modus: D2 offen->zu; Button-Modus: D2-Druck |
+| 4.4 | Kickout | laeuft normal weiter (kein Eingriff in `KickoutMonitor`) |
+| 4.5 | Hand-Mode ohne AOG | erlaubt; Laufzeitbegrenzung `maxRunS` = 10 s je Druck, Reset bei Rocker-Mitte |
+| 4.6 | Nudge | 1 Telegramm je Klick, immer (auch ohne Engage/Netz) |
+| 4.7 | Hand-PWM | Vorgabe vor minPWM: Ausgabe = handPwm + minPWM; Rampe/Filter/Invert aus dem bestehenden Pfad |
+| 1 | Halten nach Kickout | **kein** Automatik-Wiedereinschalten: Lenkung aus bis D2 neu armiert |
+| 2 | Halten mit PWM 0 | Reibung reicht, `enable(true)+setPWM(0)` bleibt (Coast) |
+| 3 | LED | gruen = AUTO aktiv, amber = MAN armiert, rot = Kickout/nicht armiert, aus = AUTO und Lenkung aus (HM5 `STEER_OFF`) |
+| 4 | Halten ab Boot | ja |
+| - | D2 in MAN ohne Kickout | ohne Wirkung (armiert nur nach Kickout) |
+| - | HM5 "aus"/"rot" | einbauen wie in 9.1 (bestaetigt) |
 
 ### 9.9 Pruefstand-Liste (Hardware, vor dem Coden/Feldtest)
 
