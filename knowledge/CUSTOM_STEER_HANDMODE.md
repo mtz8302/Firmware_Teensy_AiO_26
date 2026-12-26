@@ -6,7 +6,7 @@
 > Aufwand** wieder einbaubar. Der Aufwand wird **hier** und in `tools/custom/` bezahlt -
 > nicht im Kopf.
 
-**Version 1.8.0 · 2026-12-26 · Basis `upstream/main@2551bff` + PR #63 `cff8947` · Firmware 26.6.2**
+**Version 1.9.0 · 2026-12-26 · Basis `upstream/main@2551bff` + PR #63 `cff8947` · Firmware 26.6.2**
 Aenderung 1.1.0: Planung Hand-Mode aufgenommen (Abschnitt 9), Hakenliste verfeinert.
 Aenderung 1.2.0: Entscheidungen 1-4 eingearbeitet (LED aus im AUTO-Hold, Halten = Reibung,
 Halten ab Boot, Halten kommt nach Kickout zurueck), HM5 (`LEDManagerFSM` `STEER_OFF`),
@@ -27,6 +27,8 @@ Status-JSON, kein Ausblenden auf der Startseite.
 Aenderung 1.8.0: Nudge und Handbetrieb **getrennt schaltbar** (`nudgeEnabled` /
 `manualEnabled`, 9.6/9.11); Vorrang AOG in 9.2 (Flags nur bei freiem A12, laufende
 Konfliktpruefung in `process()`), Entscheidungen 5/6 in 9.8.
+Aenderung 1.9.0: `mode` (0/1/2, Handbetrieb schliesst Nudge ein) + `nudgeInput` (A12 oder A17);
+A17 = Workswitch-Eingang mit HM6 in `ADProcessor`; Nudge aus, sobald der Drucksensor an ist.
 
 ## STAND-Block
 
@@ -281,7 +283,7 @@ Stelle **veraltet** (nennt A0-A3, Steer 32, Remote 36) - der Code gilt.
 
 ### 9.1 Szenario (verbindlich)
 
-* **AUTO** (Modusschalter D3 = AUTO): Autosteer laeuft normal. Klick auf (1)-0-(1) (A12)
+* **AUTO** (Modusschalter D3 = AUTO): Autosteer laeuft normal. Klick auf (1)-0-(1) (Nudge-Eingang: A12 oder A17, s. 9.2)
   sendet **ein** PGN-222-Telegramm an AgOpenGPS (wie der ESP32-Section-Controller) -> AOG
   nudged die Linie (`trk.NudgeTrack`, Schrittweite = AOG "Nudge Distance",
   `setAS_snapDistance * 0.01 m`). Kein Motoreingriff, kein Repeat (1 Telegramm je Klick).
@@ -327,20 +329,25 @@ Stelle **veraltet** (nennt A0-A3, Steer 32, Remote 36) - der Code gilt.
 | Lenkwinkel / Strom | A15 / A13 | unveraendert | wie heute |
 
 Schwellen stehen **an einer Stelle** in `lib/aio_custom/HandMode.h` (`namespace HandModeTuning`,
-Werte + Hysterese + Entprellzeit); `/handmode` zeigt den **Rohwert** von A12 live an.
-**Voraussetzungen - AOG hat Vorrang, A12 muss frei sein:**
+Werte + Hysterese + Entprellzeit); `/handmode` zeigt den **Rohwert des gewaehlten Eingangs** live an.
 
-* **Nudge** (eigenes Flag `nudgeEnabled`): braucht nur **A12** -> `pressureSensor` = aus,
-  `jdPWMEnabled` = aus, kein Quadratur-Encoder (der nutzt A12 als Phase A),
-  `turnSensorType` nicht Druck/JD-PWM (sonst geht die Rockerspannung als Druck in PGN 250).
-  **D3 wird nicht gebraucht** - Nudge laeuft auch mit Single-Encoder auf D3.
-* **Handbetrieb/Halten** (eigenes Flag `manualEnabled`): zusaetzlich **D3** frei ->
-  `shaftEncoder` = aus (Single-Encoder belegt D3), `currentSensor` beim PWM-Motor = an.
-* **AOG hat Vorrang:** Benutzt AgOpenGPS den analogen Kickout (Drucksensor), ist das Flag
-  nicht setzbar. Geprueft wird **zweimal**: (a) im Web beim Setzen (Meldung mit Grund) und
-  (b) **laufend** in `process()` - stellt AOG per PGN 251 spaeter `pressureSensor`/`jdPWM`/
-  `shaftEncoder` an, schaltet der Hand-Mode sofort ab (`motorPTR->enable(false)`, Log- und
-  PGN-221-Meldung, Web zeigt "Konflikt"). Kein Ausweich-Eingang in dieser Fassung.
+**Nudge-Eingang waehlbar (Entscheidung 2026-12-26)** - der (1)-0-(1)-Rocker liegt wahlweise auf:
+
+| `nudgeInput` | Pin | Bedingung (AOG hat Vorrang) | Auswirkung |
+|---|---|---|---|
+| 0 = `Kickout analog` (Default) | A12 | `pressureSensor` = aus, `jdPWMEnabled` = aus, kein Quadratur-Encoder (A12 = Phase A), `turnSensorType` nicht Druck/JD-PWM | A12 gehoert dem Nudge, Druckfunktion ruht |
+| 1 = `Workswitch analog` | A17 | Workswitch-Funktion aus (Analog-Work-Switch aus, kein digitaler Work-Switch) | A17 gehoert dem Nudge; Work-Switch-Zustand wird neutral (offen) gemeldet |
+
+* **Handbetrieb/Halten** (`mode = 2`, schliesst Nudge **ein** - Entscheidung: nicht unabhaengig):
+  zusaetzlich **D3** frei -> `shaftEncoder` = aus (Single-Encoder belegt D3), `currentSensor`
+  beim PWM-Motor = an. Fuer Nudge-only (`mode = 1`) wird **D3 nicht** gebraucht.
+* **AOG hat Vorrang:** Geprueft wird **zweimal**: (a) im Web beim Setzen (Meldung mit Grund)
+  und (b) **laufend** in `process()` - stellt AOG per PGN 251 spaeter `pressureSensor`/
+  `jdPWM`/`shaftEncoder` an (oder wird der Work-Switch wieder aktiv), schaltet der betroffene
+  Teil sofort ab (`motorPTR->enable(false)`, Log- und PGN-221-Meldung, Web zeigt "Konflikt").
+  Bei A12 gilt: **Nudge deaktivieren, wenn der Drucksensor an ist** (Entscheidung).
+* Hardware-Hinweis A17: Platinen-Pullup am Work-Switch-Eingang pruefen (9.9) - er verfaelscht
+  den Teiler, ggf. niederohmiger auslegen.
 
 ### 9.3 PGNs
 
@@ -411,8 +418,8 @@ EEPROM-Block bei `HANDMODE_CONFIG_ADDR` (freier Bereich 1756..1999, eigenes Magi
 
 | Feld | Typ | Default | Bedeutung |
 |---|---|---|---|
-| `nudgeEnabled` | bool | **aus** | Nudge per (1)-0-(1) (PGN 222) - braucht nur A12 |
-| `manualEnabled` | bool | **aus** | Handbetrieb + Halten (D3 AUTO/MAN, A12 fahren) |
+| `mode` | uint8 | **0** | 0 = aus, 1 = Nudge, 2 = Handbetrieb (D3 AUTO/MAN, schliesst Nudge ein) |
+| `nudgeInput` | uint8 | 0 | 0 = Kickout analog (A12), 1 = Workswitch analog (A17) |
 | `handPwm` | uint8 | 30 | Vorgabe vor minPWM (Ausgabe = Wert + minPWM) |
 | `maxRunS` | uint8 | 10 | Laufzeitbegrenzung je Druck (0 = aus) |
 | `modeInvert` | bool | false | Polaritaet D3 tauschen |
@@ -440,11 +447,13 @@ Link in `TouchFriendlyHomePage.h` **und** `SimpleHomePage.h` (zwei getrennte Lis
 | HM3 | `SimpleWebManager.cpp` | `setupRoutes()` (Z. 270) | `/handmode`, `/api/handmode/status`, `/api/handmode/config` |
 | HM4 | `TouchFriendlyHomePage.h`, `SimpleHomePage.h` | Navigation | Link auf `/handmode` |
 | HM5 | `LEDManagerFSM.h` / `.cpp` | Enum, `steerStateMap`, `stateNames[]` | neuer Zustand `STEER_OFF` (OFF, SOLID) - Achtung: `stateNames[]` in `transitionSteerState()` ist nach dem Enum indiziert |
+| HM6 | `ADProcessor.cpp` | `configureWorkPin()` + `updateSwitches()` | wenn `nudgeInput == 1` (A17): `INPUT_DISABLE`, Rohwert in `workSwitchAnalogRaw` (gleicher `teensyADC->adc1`), Work-Switch-Zustand neutral `false` (kein Toggeln in PGN 253); `analogWorkSwitchEnabled` wird dabei ausgeschaltet |
 | – | `web_pages/TouchFriendlyHandModePage.h` | neu | Seite inkl. A12-Rohwert |
 | – | `lib/aio_config/EEPROMLayout.h` | Adresse + Kommentar | `HANDMODE_CONFIG_ADDR` |
 
-`KickoutMonitor`, `ADProcessor`, `MotorDriverManager`, `PWMMotorDriver` bleiben unangetastet
-(Entscheidung 2: Halten = Reibung, `setPWM(0)` bleibt wie es ist).
+`KickoutMonitor`, `MotorDriverManager`, `PWMMotorDriver` bleiben unangetastet
+(Entscheidung 2: Halten = Reibung, `setPWM(0)` bleibt wie es ist); `ADProcessor` nur fuer
+HM6 (A17 als Nudge-Eingang).
 
 ### 9.8 Entscheidungen (Planung abgeschlossen 2026-12-26)
 
@@ -466,13 +475,15 @@ danach Code in der Reihenfolge HM1 -> HM2a-i -> HM5 -> HM3/HM4.
 | 4 | Halten ab Boot | ja |
 | - | D2 in MAN ohne Kickout | ohne Wirkung (armiert nur nach Kickout) |
 | - | HM5 "aus"/"rot" | einbauen wie in 9.1 (bestaetigt) |
-| 5 | Nudge getrennt schaltbar | eigenes Flag `nudgeEnabled` (braucht nur A12, kein D3/MAN) - damit auch auf normalen Boards nutzbar; Handbetrieb eigenes Flag `manualEnabled` |
-| 6 | Vorrang AOG | Flags nur setzbar, wenn A12 frei ist (kein Drucksensor/JD-PWM/Quadratur-Encoder); laufende Pruefung: stellt AOG per PGN 251 doch an -> sofort aus + Meldung |
+| 5 | Nudge/Handbetrieb | `mode`: 0 = aus, 1 = Nudge, 2 = Handbetrieb (schliesst Nudge **ein** - nicht unabhaengig) |
+| 6 | Vorrang AOG | bei A12: Nudge deaktivieren, wenn Drucksensor an; laufende Pruefung in `process()` -> sofort aus + Meldung |
+| 7 | Nudge-Eingang | waehlbar: A12 (Kickout analog) oder A17 (Workswitch analog; Work-Switch-Funktion dann aus, Zustand neutral) - Auswahl im Web |
 
 ### 9.9 Pruefstand-Liste (Hardware, vor dem Coden/Feldtest)
 
 1. D3-Polaritaet + Failsafe (offen = AUTO), Entprellung.
-2. A12-Pegel links/Mitte/rechts messen -> Schwellen in `HandModeTuning` setzen.
+2. Pegel links/Mitte/rechts am gewaehlten Nudge-Eingang messen (A12 bzw. A17; bei A17 den
+   Platinen-Pullup am Work-Switch-Eingang beachten) -> Schwellen in `HandModeTuning` setzen.
 3. Keya: `enabled` + 0 rpm -> haelt der Motor (bzw. reicht die Reibung)? Slip/Strom-Kickout
    beim Reingreifen? Kommt das Halten zurueck, ohne zu flattern (9.8 Punkt 1)?
 4. DRV8701: `enabled` + PWM 0 -> Rad bleibt durch Reibung stehen? (Coast akzeptiert)
@@ -511,30 +522,31 @@ Speichern per POST `/api/handmode/config` mit Rueckmeldung wie in der Work-Switc
 Haken: **HM4** = Navigation + Karte + JS in `TouchFriendlyHomePage.h` + eine Zeile in
 `SimpleHomePage.h`; **HM3** = Routen in `SimpleWebManager::setupRoutes()`.
 
-### 9.11 Ein-/Ausschalten: nur Laufzeit-Flags (Web/EEPROM), Nudge getrennt
+### 9.11 Ein-/Ausschalten: nur Laufzeit-Werte (Web/EEPROM), Nudge getrennt
 
 **Entscheidung 2026-12-26: kein Build-Schalter** (`AIO_EXCLUDE_HANDMODE` o. ae. verworfen) -
-eine Firmware fuer alle Boards, geschaltet wird auf dem Geraet - und **zwei getrennte
-Laufzeit-Flags**:
+eine Firmware fuer alle Boards, geschaltet wird auf dem Geraet. Drei Werte im EEPROM-Block:
 
-| Flag | Default | braucht | Wirkung |
+| Einstellung | Default | braucht | Wirkung |
 |---|---|---|---|
-| `nudgeEnabled` | **aus** | nur A12 (frei, siehe 9.2) | Klick auf (1)-0-(1) sendet 1x PGN 222 (Nudge). Kein D3, kein MAN, kein Motor, keine LED-Aenderung |
-| `manualEnabled` | **aus** | A12 **und** D3 (frei) | Handbetrieb (D3 AUTO/MAN), Halten (PWM 0), Kickout-Latch, LED-Zuordnung |
+| `mode` = 1 (Nudge) | **0 = aus** | Nudge-Eingang frei (A12 oder A17, 9.2) | Klick auf (1)-0-(1) sendet 1x PGN 222. Kein D3, kein MAN, kein Motor, keine LED-Aenderung |
+| `mode` = 2 (Handbetrieb) | | zusaetzlich D3 frei | wie 1 **plus** D3 AUTO/MAN, Halten (PWM 0), Kickout-Latch, LED-Zuordnung |
+| `nudgeInput` | 0 = A12 | s. 9.2 | 0 = Kickout analog (A12), 1 = Workswitch analog (A17; Work-Switch-Funktion dann aus) |
 
-* **Nudge-only auf einem "normalen" Board** ist damit moeglich (Schalter an A12 verdrahtet,
-  Drucksensor in AOG aus). Kein Eingriff in den Motor-/Autosteer-Pfad, keine LED-Aenderung -
-  die Haken in `AutosteerProcessor` liefern `false`, solange `manualEnabled == false`.
-* Bei `manualEnabled == false` zusaetzlich: kein `pinMode` auf D3, keine D2-Auswertung,
-  kein Halten, keine LED-Ueberschreibung -> Autosteer verhaelt sich exakt wie heute.
-* **Vorrang AOG** (9.2): Setzen nur erlaubt, wenn A12 frei ist; laufende Pruefung in
-  `process()` - stellt AOG per PGN 251 spaeter `pressureSensor`/`jdPWM`/`shaftEncoder` an,
-  schaltet der betroffene Teil sofort ab und meldet es (Log, PGN 221, Web "Konflikt").
-* Startseite: Karte ist immer da; ohne Flags grau "aus (deaktiviert)", bei Nudge-only
-  "Nudge: an (AUTO)". Kein `available`, kein Ausblenden, keine `#if`s.
+* **Nudge-only auf einem "normalen" Board** ist damit moeglich: Rocker an A12 (Drucksensor
+  in AOG aus) **oder** an A17 (Work-Switch aus). Kein Eingriff in den Motor-/Autosteer-Pfad,
+  keine LED-Aenderung - die Haken in `AutosteerProcessor` liefern `false`, solange `mode < 2`.
+* Bei `mode < 2` zusaetzlich: kein `pinMode` auf D3, keine D2-Auswertung, kein Halten,
+  keine LED-Ueberschreibung -> Autosteer verhaelt sich exakt wie heute.
+* **Vorrang AOG** (9.2): laufende Pruefung in `process()` - stellt AOG per PGN 251 spaeter
+  `pressureSensor` an (bei `nudgeInput = A12`) oder `jdPWM`/`shaftEncoder`, schaltet der
+  betroffene Teil sofort ab und meldet es (Log, PGN 221, Web "Konflikt"). Bei A12 gilt:
+  **Nudge aus, sobald der Drucksensor an ist.**
+* Startseite: Karte ist immer da; bei `mode = 0` grau "aus (deaktiviert)", bei `mode = 1`
+  "Nudge: an (A12/A17)". Kein `available`, kein Ausblenden, keine `#if`s.
 
-Status-JSON (`/api/handmode/status`): `nudgeEnabled`, `manualEnabled`, `conflict`,
-`mode`, `rockerRaw`, `rockerState`, `armed`, `drive`, `hold`, `kickout`, `runMsLeft`,
+Status-JSON (`/api/handmode/status`): `mode`, `nudgeInput`, `conflict`, `controlMode`
+(AUTO/MAN), `rockerRaw`, `rockerState`, `armed`, `drive`, `hold`, `kickout`, `runMsLeft`,
 `current`.
 
 
