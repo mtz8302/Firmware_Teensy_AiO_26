@@ -6,7 +6,7 @@
 > Aufwand** wieder einbaubar. Der Aufwand wird **hier** und in `tools/custom/` bezahlt -
 > nicht im Kopf.
 
-**Version 1.7.0 · 2026-12-26 · Basis `upstream/main@2551bff` + PR #63 `cff8947` · Firmware 26.6.2**
+**Version 1.8.0 · 2026-12-26 · Basis `upstream/main@2551bff` + PR #63 `cff8947` · Firmware 26.6.2**
 Aenderung 1.1.0: Planung Hand-Mode aufgenommen (Abschnitt 9), Hakenliste verfeinert.
 Aenderung 1.2.0: Entscheidungen 1-4 eingearbeitet (LED aus im AUTO-Hold, Halten = Reibung,
 Halten ab Boot, Halten kommt nach Kickout zurueck), HM5 (`LEDManagerFSM` `STEER_OFF`),
@@ -24,6 +24,9 @@ Build-Schalter `AIO_EXCLUDE_HANDMODE`, Status-JSON um `available`/`enabled`).
 Aenderung 1.7.0: Build-Schalter **verworfen** (Entscheidung 2026-12-26) - 9.11 ist jetzt nur
 noch das Laufzeit-Flag `enabled` (eine Firmware fuer alle Boards), kein `available` im
 Status-JSON, kein Ausblenden auf der Startseite.
+Aenderung 1.8.0: Nudge und Handbetrieb **getrennt schaltbar** (`nudgeEnabled` /
+`manualEnabled`, 9.6/9.11); Vorrang AOG in 9.2 (Flags nur bei freiem A12, laufende
+Konfliktpruefung in `process()`), Entscheidungen 5/6 in 9.8.
 
 ## STAND-Block
 
@@ -283,6 +286,9 @@ Stelle **veraltet** (nennt A0-A3, Steer 32, Remote 36) - der Code gilt.
   nudged die Linie (`trk.NudgeTrack`, Schrittweite = AOG "Nudge Distance",
   `setAS_snapDistance * 0.01 m`). Kein Motoreingriff, kein Repeat (1 Telegramm je Klick).
   Nudge wird **immer** gesendet, unabhaengig von Engage/Netz (SC macht es genauso).
+  **Nudge ist ein eigenes Flag** (`nudgeEnabled`) und braucht weder D3 noch den MAN-Betrieb -
+  damit ist es auch auf einem "normalen" Board nutzbar, wenn der User den Schalter an A12
+  verdrahtet (Voraussetzungen in 9.2).
 * **MAN** (D3 = MAN): AOG-Autosteer geht aus (PGN 253 `steerSwitchHigh`), der Motor folgt
   direkt dem (1)-0-(1): links/rechts so lange gedrueckt, Mitte = Stop. Hand-PWM im Web
   einstellbar. Steer-Taster (D2) ist in MAN wirkungslos.
@@ -322,9 +328,19 @@ Stelle **veraltet** (nennt A0-A3, Steer 32, Remote 36) - der Code gilt.
 
 Schwellen stehen **an einer Stelle** in `lib/aio_custom/HandMode.h` (`namespace HandModeTuning`,
 Werte + Hysterese + Entprellzeit); `/handmode` zeigt den **Rohwert** von A12 live an.
-Pflicht-Konfiguration: `pressureSensor`, `jdPWMEnabled`, `shaftEncoder` = aus,
-`turnSensorType` nicht Druck/JD-PWM (sonst Fehl-Kickout bzw. Rockerspannung in PGN 250),
-`currentSensor` beim PWM-Motor = an. `init()` prueft das und verweigert sonst (Hardware-Popup).
+**Voraussetzungen - AOG hat Vorrang, A12 muss frei sein:**
+
+* **Nudge** (eigenes Flag `nudgeEnabled`): braucht nur **A12** -> `pressureSensor` = aus,
+  `jdPWMEnabled` = aus, kein Quadratur-Encoder (der nutzt A12 als Phase A),
+  `turnSensorType` nicht Druck/JD-PWM (sonst geht die Rockerspannung als Druck in PGN 250).
+  **D3 wird nicht gebraucht** - Nudge laeuft auch mit Single-Encoder auf D3.
+* **Handbetrieb/Halten** (eigenes Flag `manualEnabled`): zusaetzlich **D3** frei ->
+  `shaftEncoder` = aus (Single-Encoder belegt D3), `currentSensor` beim PWM-Motor = an.
+* **AOG hat Vorrang:** Benutzt AgOpenGPS den analogen Kickout (Drucksensor), ist das Flag
+  nicht setzbar. Geprueft wird **zweimal**: (a) im Web beim Setzen (Meldung mit Grund) und
+  (b) **laufend** in `process()` - stellt AOG per PGN 251 spaeter `pressureSensor`/`jdPWM`/
+  `shaftEncoder` an, schaltet der Hand-Mode sofort ab (`motorPTR->enable(false)`, Log- und
+  PGN-221-Meldung, Web zeigt "Konflikt"). Kein Ausweich-Eingang in dieser Fassung.
 
 ### 9.3 PGNs
 
@@ -395,7 +411,8 @@ EEPROM-Block bei `HANDMODE_CONFIG_ADDR` (freier Bereich 1756..1999, eigenes Magi
 
 | Feld | Typ | Default | Bedeutung |
 |---|---|---|---|
-| `enabled` | bool | **aus** | Hand-Mode-Feature an (inkl. Halten) |
+| `nudgeEnabled` | bool | **aus** | Nudge per (1)-0-(1) (PGN 222) - braucht nur A12 |
+| `manualEnabled` | bool | **aus** | Handbetrieb + Halten (D3 AUTO/MAN, A12 fahren) |
 | `handPwm` | uint8 | 30 | Vorgabe vor minPWM (Ausgabe = Wert + minPWM) |
 | `maxRunS` | uint8 | 10 | Laufzeitbegrenzung je Druck (0 = aus) |
 | `modeInvert` | bool | false | Polaritaet D3 tauschen |
@@ -449,6 +466,8 @@ danach Code in der Reihenfolge HM1 -> HM2a-i -> HM5 -> HM3/HM4.
 | 4 | Halten ab Boot | ja |
 | - | D2 in MAN ohne Kickout | ohne Wirkung (armiert nur nach Kickout) |
 | - | HM5 "aus"/"rot" | einbauen wie in 9.1 (bestaetigt) |
+| 5 | Nudge getrennt schaltbar | eigenes Flag `nudgeEnabled` (braucht nur A12, kein D3/MAN) - damit auch auf normalen Boards nutzbar; Handbetrieb eigenes Flag `manualEnabled` |
+| 6 | Vorrang AOG | Flags nur setzbar, wenn A12 frei ist (kein Drucksensor/JD-PWM/Quadratur-Encoder); laufende Pruefung: stellt AOG per PGN 251 doch an -> sofort aus + Meldung |
 
 ### 9.9 Pruefstand-Liste (Hardware, vor dem Coden/Feldtest)
 
@@ -492,25 +511,31 @@ Speichern per POST `/api/handmode/config` mit Rueckmeldung wie in der Work-Switc
 Haken: **HM4** = Navigation + Karte + JS in `TouchFriendlyHomePage.h` + eine Zeile in
 `SimpleHomePage.h`; **HM3** = Routen in `SimpleWebManager::setupRoutes()`.
 
-### 9.11 Ein-/Ausschalten: nur Laufzeit-Flag (Web/EEPROM)
+### 9.11 Ein-/Ausschalten: nur Laufzeit-Flags (Web/EEPROM), Nudge getrennt
 
-**Entscheidung 2026-12-26: kein Build-Schalter.** Ein `AIO_EXCLUDE_HANDMODE` o. ae. wird
-nicht eingebaut (verworfen) - eine Firmware fuer alle Boards, geschaltet wird auf dem Geraet.
+**Entscheidung 2026-12-26: kein Build-Schalter** (`AIO_EXCLUDE_HANDMODE` o. ae. verworfen) -
+eine Firmware fuer alle Boards, geschaltet wird auf dem Geraet - und **zwei getrennte
+Laufzeit-Flags**:
 
-* `enabled` im EEPROM-Block (Default **aus**), Schalter auf der Seite `/handmode`;
-  bleibt bei OTA erhalten. **Eine Firmware fuer alle Boards.**
-* Bei `enabled == false`: `HandMode::process()` steigt sofort aus (kein `pinMode` auf D3,
-  keine D2-Auswertung, kein Nudge, kein Halten, keine LED-Ueberschreibung); alle Haken
-  liefern `false` (`isManual()`, `wantsHold()`, `blocksArming()`, `overrideMotor()`) ->
-  Autosteer verhaelt sich exakt wie heute.
-* Schutz auf einem "normalen" Board: `init()` verweigert bei Konflikten
-  (`pressureSensor`, `jdPWMEnabled`, `shaftEncoder`, `turnSensorType` Druck/JD-PWM) mit
-  Hardware-Popup (9.2) - ein versehentliches Aktivieren laeuft ins Leere bzw. meldet sich.
-* Startseite: die Karte ist immer da und zeigt bei `enabled == false` grau
-  "aus (deaktiviert)". Kein Ausblenden, kein `available` im Status-JSON, keine `#if`s.
+| Flag | Default | braucht | Wirkung |
+|---|---|---|---|
+| `nudgeEnabled` | **aus** | nur A12 (frei, siehe 9.2) | Klick auf (1)-0-(1) sendet 1x PGN 222 (Nudge). Kein D3, kein MAN, kein Motor, keine LED-Aenderung |
+| `manualEnabled` | **aus** | A12 **und** D3 (frei) | Handbetrieb (D3 AUTO/MAN), Halten (PWM 0), Kickout-Latch, LED-Zuordnung |
 
-Status-JSON (`/api/handmode/status`): `enabled`, `mode`, `rockerRaw`, `rockerState`,
-`armed`, `drive`, `hold`, `kickout`, `runMsLeft`, `current`.
+* **Nudge-only auf einem "normalen" Board** ist damit moeglich (Schalter an A12 verdrahtet,
+  Drucksensor in AOG aus). Kein Eingriff in den Motor-/Autosteer-Pfad, keine LED-Aenderung -
+  die Haken in `AutosteerProcessor` liefern `false`, solange `manualEnabled == false`.
+* Bei `manualEnabled == false` zusaetzlich: kein `pinMode` auf D3, keine D2-Auswertung,
+  kein Halten, keine LED-Ueberschreibung -> Autosteer verhaelt sich exakt wie heute.
+* **Vorrang AOG** (9.2): Setzen nur erlaubt, wenn A12 frei ist; laufende Pruefung in
+  `process()` - stellt AOG per PGN 251 spaeter `pressureSensor`/`jdPWM`/`shaftEncoder` an,
+  schaltet der betroffene Teil sofort ab und meldet es (Log, PGN 221, Web "Konflikt").
+* Startseite: Karte ist immer da; ohne Flags grau "aus (deaktiviert)", bei Nudge-only
+  "Nudge: an (AUTO)". Kein `available`, kein Ausblenden, keine `#if`s.
+
+Status-JSON (`/api/handmode/status`): `nudgeEnabled`, `manualEnabled`, `conflict`,
+`mode`, `rockerRaw`, `rockerState`, `armed`, `drive`, `hold`, `kickout`, `runMsLeft`,
+`current`.
 
 
 
