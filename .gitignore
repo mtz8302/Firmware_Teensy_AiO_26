@@ -10,3 +10,15 @@ test/
 .fake
 .vscode/extensions.json
 .vscode/settings.json
+
+# --- steer_handmode: lokal bleiben (Kapitel-Doku: knowledge/CUSTOM_STEER_HANDMODE.md) ---
+# Feld-Logs, Sim-Ausgaben, Config-Kopien bleiben am Repo-Root liegen (uebernommen aus test/tramline-bugfix, 612acd6)
+/*.txt
+/*.xml
+/*.log
+# Werkzeuge und AOG-Quellkopie der alten Testlinie (test/tramline-bugfix) sind nicht Teil dieses Branches
+/SourceCode_AgOpenGPS/
+/tools/analysis/
+/tools/sim/
+/tools/heading_bridge/
+
