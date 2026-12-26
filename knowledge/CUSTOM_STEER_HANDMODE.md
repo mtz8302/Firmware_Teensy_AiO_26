@@ -6,7 +6,7 @@
 > Aufwand** wieder einbaubar. Der Aufwand wird **hier** und in `tools/custom/` bezahlt -
 > nicht im Kopf.
 
-**Version 1.9.0 · 2026-12-26 · Basis `upstream/main@2551bff` + PR #63 `cff8947` · Firmware 26.6.2**
+**Version 1.10.0 · 2026-12-26 · Basis `upstream/main@2551bff` + PR #63 `cff8947` · Firmware 26.6.2**
 Aenderung 1.1.0: Planung Hand-Mode aufgenommen (Abschnitt 9), Hakenliste verfeinert.
 Aenderung 1.2.0: Entscheidungen 1-4 eingearbeitet (LED aus im AUTO-Hold, Halten = Reibung,
 Halten ab Boot, Halten kommt nach Kickout zurueck), HM5 (`LEDManagerFSM` `STEER_OFF`),
@@ -29,6 +29,9 @@ Aenderung 1.8.0: Nudge und Handbetrieb **getrennt schaltbar** (`nudgeEnabled` /
 Konfliktpruefung in `process()`), Entscheidungen 5/6 in 9.8.
 Aenderung 1.9.0: `mode` (0/1/2, Handbetrieb schliesst Nudge ein) + `nudgeInput` (A12 oder A17);
 A17 = Workswitch-Eingang mit HM6 in `ADProcessor`; Nudge aus, sobald der Drucksensor an ist.
+Aenderung 1.10.0: Eingangs-Zuordnung je Analogeingang als 3-Knopf-Feld (inkl. **Aus** =
+Parkmodus gegen Floaten): `kickoutAnalogFunc` / `workswitchAnalogFunc` statt `nudgeInput`;
+Vorrang-Regeln (Druck -> A12 automatisch Kickout, Workswitch -> A17 automatisch Workswitch).
 
 ## STAND-Block
 
@@ -331,23 +334,34 @@ Stelle **veraltet** (nennt A0-A3, Steer 32, Remote 36) - der Code gilt.
 Schwellen stehen **an einer Stelle** in `lib/aio_custom/HandMode.h` (`namespace HandModeTuning`,
 Werte + Hysterese + Entprellzeit); `/handmode` zeigt den **Rohwert des gewaehlten Eingangs** live an.
 
-**Nudge-Eingang waehlbar (Entscheidung 2026-12-26)** - der (1)-0-(1)-Rocker liegt wahlweise auf:
+**Eingangs-Zuordnung im Web (Entscheidung 2026-12-26)** - je Analogeingang ein 3-Knopf-Feld
+(Segmented Control, Mitte = "Aus"):
 
-| `nudgeInput` | Pin | Bedingung (AOG hat Vorrang) | Auswirkung |
+| Eingang | Knopf 1 (Default) | Knopf 2 | Knopf 3 |
 |---|---|---|---|
-| 0 = `Kickout analog` (Default) | A12 | `pressureSensor` = aus, `jdPWMEnabled` = aus, kein Quadratur-Encoder (A12 = Phase A), `turnSensorType` nicht Druck/JD-PWM | A12 gehoert dem Nudge, Druckfunktion ruht |
-| 1 = `Workswitch analog` | A17 | Workswitch-Funktion aus (Analog-Work-Switch aus, kein digitaler Work-Switch) | A17 gehoert dem Nudge; Work-Switch-Zustand wird neutral (offen) gemeldet |
+| Kickout analog (A12) | **Kickout / Druck** | **Aus** | **Nudge** |
+| Workswitch analog (A17) | **Workswitch** | **Aus** | **Nudge** |
 
-* **Handbetrieb/Halten** (`mode = 2`, schliesst Nudge **ein** - Entscheidung: nicht unabhaengig):
+* **Nur ein Eingang darf Nudge sein** (Web verhindert Doppelwahl; stehen im EEPROM beide auf
+  Nudge -> Konflikt, Nudge bleibt aus).
+* **"Aus" parkt den Pin** (kein Floaten): A12 -> `INPUT_PULLDOWN` (ADC liest ~0, Auswertung
+  aus); A17 -> `INPUT_PULLUP` (digital HIGH = nicht gedrueckt), Work-Switch-Zustand neutral
+  `false`. Ein nicht beschalteter Eingang liefert so keine Zufallswerte (sonst: Fehl-Nudges
+  bzw. Fehl-Kickout, sobald AOG den Druck einschaltet).
+* **Vorrang AOG / bestehende Funktion:** AOG `pressureSensor` an -> A12 geht **automatisch
+  auf Kickout/Druck** (auch aus "Aus" oder "Nudge"), Nudge aus + Meldung. Workswitch aktiviert
+  (analog oder digital) -> A17 geht **automatisch auf Workswitch**, Nudge aus + Meldung.
+  Geprueft **laufend** in `process()` und beim Speichern im Web (Log, PGN 221, Web "Konflikt").
+* **Nudge** braucht: `jdPWMEnabled` = aus, `turnSensorType` nicht Druck/JD-PWM, bei A12
+  zusaetzlich kein Quadratur-Encoder (A12 = Phase A). **D3 wird fuer Nudge nicht gebraucht**
+  (laeuft auch mit Single-Encoder auf D3).
+* **Handbetrieb/Halten** (`mode = 2`, schliesst Nudge **ein** - nicht unabhaengig):
   zusaetzlich **D3** frei -> `shaftEncoder` = aus (Single-Encoder belegt D3), `currentSensor`
-  beim PWM-Motor = an. Fuer Nudge-only (`mode = 1`) wird **D3 nicht** gebraucht.
-* **AOG hat Vorrang:** Geprueft wird **zweimal**: (a) im Web beim Setzen (Meldung mit Grund)
-  und (b) **laufend** in `process()` - stellt AOG per PGN 251 spaeter `pressureSensor`/
-  `jdPWM`/`shaftEncoder` an (oder wird der Work-Switch wieder aktiv), schaltet der betroffene
-  Teil sofort ab (`motorPTR->enable(false)`, Log- und PGN-221-Meldung, Web zeigt "Konflikt").
-  Bei A12 gilt: **Nudge deaktivieren, wenn der Drucksensor an ist** (Entscheidung).
+  beim PWM-Motor = an. Handbetrieb setzt einen Nudge-Eingang voraus (nicht beide "Aus").
 * Hardware-Hinweis A17: Platinen-Pullup am Work-Switch-Eingang pruefen (9.9) - er verfaelscht
-  den Teiler, ggf. niederohmiger auslegen.
+  den Teiler (ggf. niederohmiger auslegen); bei "Aus" muss der Pullup den Pegel bestimmen.
+* Hardware-Hinweis A12: bei "Aus" muss der Pulldown den Pegel auf ~0 ziehen; ein vorhandener
+  Platinen-Pullup wuerde dagegen arbeiten (Pruefstand).
 
 ### 9.3 PGNs
 
@@ -419,7 +433,8 @@ EEPROM-Block bei `HANDMODE_CONFIG_ADDR` (freier Bereich 1756..1999, eigenes Magi
 | Feld | Typ | Default | Bedeutung |
 |---|---|---|---|
 | `mode` | uint8 | **0** | 0 = aus, 1 = Nudge, 2 = Handbetrieb (D3 AUTO/MAN, schliesst Nudge ein) |
-| `nudgeInput` | uint8 | 0 | 0 = Kickout analog (A12), 1 = Workswitch analog (A17) |
+| `kickoutAnalogFunc` | uint8 | 0 | A12: 0 = Kickout/Druck, 1 = Aus (geparkt), 2 = Nudge |
+| `workswitchAnalogFunc` | uint8 | 0 | A17: 0 = Workswitch, 1 = Aus (geparkt), 2 = Nudge |
 | `handPwm` | uint8 | 30 | Vorgabe vor minPWM (Ausgabe = Wert + minPWM) |
 | `maxRunS` | uint8 | 10 | Laufzeitbegrenzung je Druck (0 = aus) |
 | `modeInvert` | bool | false | Polaritaet D3 tauschen |
@@ -447,13 +462,13 @@ Link in `TouchFriendlyHomePage.h` **und** `SimpleHomePage.h` (zwei getrennte Lis
 | HM3 | `SimpleWebManager.cpp` | `setupRoutes()` (Z. 270) | `/handmode`, `/api/handmode/status`, `/api/handmode/config` |
 | HM4 | `TouchFriendlyHomePage.h`, `SimpleHomePage.h` | Navigation | Link auf `/handmode` |
 | HM5 | `LEDManagerFSM.h` / `.cpp` | Enum, `steerStateMap`, `stateNames[]` | neuer Zustand `STEER_OFF` (OFF, SOLID) - Achtung: `stateNames[]` in `transitionSteerState()` ist nach dem Enum indiziert |
-| HM6 | `ADProcessor.cpp` | `configureWorkPin()` + `updateSwitches()` | wenn `nudgeInput == 1` (A17): `INPUT_DISABLE`, Rohwert in `workSwitchAnalogRaw` (gleicher `teensyADC->adc1`), Work-Switch-Zustand neutral `false` (kein Toggeln in PGN 253); `analogWorkSwitchEnabled` wird dabei ausgeschaltet |
+| HM6 | `ADProcessor.cpp` | `init()`/`configureWorkPin()` + `updateSwitches()` | Eingangs-Zuordnung: A12 "Aus" -> `INPUT_PULLDOWN` (Druck aus); A12 "Nudge" -> Rohwert wie bisher (`getKickoutAnalog()`), Druck-Auswertung aus; A17 "Aus" -> `INPUT_PULLUP` + Work-Zustand neutral; A17 "Nudge" -> `INPUT_DISABLE`, Rohwert in `workSwitchAnalogRaw` (gleicher `teensyADC->adc1`), Work-Zustand neutral `false`, `analogWorkSwitchEnabled` aus |
 | – | `web_pages/TouchFriendlyHandModePage.h` | neu | Seite inkl. A12-Rohwert |
 | – | `lib/aio_config/EEPROMLayout.h` | Adresse + Kommentar | `HANDMODE_CONFIG_ADDR` |
 
 `KickoutMonitor`, `MotorDriverManager`, `PWMMotorDriver` bleiben unangetastet
 (Entscheidung 2: Halten = Reibung, `setPWM(0)` bleibt wie es ist); `ADProcessor` nur fuer
-HM6 (A17 als Nudge-Eingang).
+HM6 (Eingangs-Zuordnung A12/A17 inkl. "Aus"-Parkmodus).
 
 ### 9.8 Entscheidungen (Planung abgeschlossen 2026-12-26)
 
@@ -477,13 +492,17 @@ danach Code in der Reihenfolge HM1 -> HM2a-i -> HM5 -> HM3/HM4.
 | - | HM5 "aus"/"rot" | einbauen wie in 9.1 (bestaetigt) |
 | 5 | Nudge/Handbetrieb | `mode`: 0 = aus, 1 = Nudge, 2 = Handbetrieb (schliesst Nudge **ein** - nicht unabhaengig) |
 | 6 | Vorrang AOG | bei A12: Nudge deaktivieren, wenn Drucksensor an; laufende Pruefung in `process()` -> sofort aus + Meldung |
-| 7 | Nudge-Eingang | waehlbar: A12 (Kickout analog) oder A17 (Workswitch analog; Work-Switch-Funktion dann aus, Zustand neutral) - Auswahl im Web |
+| 7 | Nudge-Eingang | je Eingang 3-Knopf-Feld im Web: A12 = Kickout/Druck \| Aus \| Nudge, A17 = Workswitch \| Aus \| Nudge (nur einer davon Nudge) |
+| 8 | Eingang "Aus" | parkt den Pin (A12 `INPUT_PULLDOWN`, A17 `INPUT_PULLUP`), keine Auswertung -> kein Floaten, keine Zufallswerte |
+| 9 | Vorrang-Regel | AOG-Druck an -> A12 automatisch Kickout/Druck; Workswitch an -> A17 automatisch Workswitch; Nudge dann aus + Meldung |
 
 ### 9.9 Pruefstand-Liste (Hardware, vor dem Coden/Feldtest)
 
 1. D3-Polaritaet + Failsafe (offen = AUTO), Entprellung.
 2. Pegel links/Mitte/rechts am gewaehlten Nudge-Eingang messen (A12 bzw. A17; bei A17 den
    Platinen-Pullup am Work-Switch-Eingang beachten) -> Schwellen in `HandModeTuning` setzen.
+   * Parkpegel bei "Aus" pruefen: A12 ~0 (Pulldown), A17 HIGH (Pullup) - vorhandene
+     Platinen-Pullups/-Pulldowns beachten (sie koennen den Parkmodus ueberstimmen).
 3. Keya: `enabled` + 0 rpm -> haelt der Motor (bzw. reicht die Reibung)? Slip/Strom-Kickout
    beim Reingreifen? Kommt das Halten zurueck, ohne zu flattern (9.8 Punkt 1)?
 4. DRV8701: `enabled` + PWM 0 -> Rad bleibt durch Reibung stehen? (Coast akzeptiert)
@@ -531,7 +550,8 @@ eine Firmware fuer alle Boards, geschaltet wird auf dem Geraet. Drei Werte im EE
 |---|---|---|---|
 | `mode` = 1 (Nudge) | **0 = aus** | Nudge-Eingang frei (A12 oder A17, 9.2) | Klick auf (1)-0-(1) sendet 1x PGN 222. Kein D3, kein MAN, kein Motor, keine LED-Aenderung |
 | `mode` = 2 (Handbetrieb) | | zusaetzlich D3 frei | wie 1 **plus** D3 AUTO/MAN, Halten (PWM 0), Kickout-Latch, LED-Zuordnung |
-| `nudgeInput` | 0 = A12 | s. 9.2 | 0 = Kickout analog (A12), 1 = Workswitch analog (A17; Work-Switch-Funktion dann aus) |
+| `kickoutAnalogFunc` | 0 = Kickout/Druck | s. 9.2 | A12: 0 = Kickout/Druck, 1 = Aus (geparkt), 2 = Nudge |
+| `workswitchAnalogFunc` | 0 = Workswitch | s. 9.2 | A17: 0 = Workswitch, 1 = Aus (geparkt), 2 = Nudge |
 
 * **Nudge-only auf einem "normalen" Board** ist damit moeglich: Rocker an A12 (Drucksensor
   in AOG aus) **oder** an A17 (Work-Switch aus). Kein Eingriff in den Motor-/Autosteer-Pfad,
@@ -545,9 +565,9 @@ eine Firmware fuer alle Boards, geschaltet wird auf dem Geraet. Drei Werte im EE
 * Startseite: Karte ist immer da; bei `mode = 0` grau "aus (deaktiviert)", bei `mode = 1`
   "Nudge: an (A12/A17)". Kein `available`, kein Ausblenden, keine `#if`s.
 
-Status-JSON (`/api/handmode/status`): `mode`, `nudgeInput`, `conflict`, `controlMode`
-(AUTO/MAN), `rockerRaw`, `rockerState`, `armed`, `drive`, `hold`, `kickout`, `runMsLeft`,
-`current`.
+Status-JSON (`/api/handmode/status`): `mode`, `kickoutAnalogFunc`, `workswitchAnalogFunc`,
+`conflict`, `controlMode` (AUTO/MAN), `rockerRaw`, `rockerState`, `armed`, `drive`, `hold`,
+`kickout`, `runMsLeft`, `current`.
 
 
 
