@@ -6,8 +6,11 @@
 > Aufwand** wieder einbaubar. Der Aufwand wird **hier** und in `tools/custom/` bezahlt -
 > nicht im Kopf.
 
-**Version 1.1.0 · 2026-12-26 · Basis `upstream/main@2551bff` + PR #63 `cff8947` · Firmware 26.6.2**
+**Version 1.2.0 · 2026-12-26 · Basis `upstream/main@2551bff` + PR #63 `cff8947` · Firmware 26.6.2**
 Aenderung 1.1.0: Planung Hand-Mode aufgenommen (Abschnitt 9), Hakenliste verfeinert.
+Aenderung 1.2.0: Entscheidungen 1-4 eingearbeitet (LED aus im AUTO-Hold, Halten = Reibung,
+Halten ab Boot, Halten kommt nach Kickout zurueck), HM5 (`LEDManagerFSM` `STEER_OFF`),
+Waechter gegen Flattern als einziger offener Punkt.
 
 ## STAND-Block
 
@@ -281,7 +284,10 @@ Stelle **veraltet** (nennt A0-A3, Steer 32, Remote 36) - der Code gilt.
   zurueck ("Motor geht aus, wenn der User ins Lenkrad greift").
 * **Laufzeitbegrenzung**: Hand-Antrieb max. `maxRunS` (Default 10 s) je Druck; danach Stop,
   erneutes Fahren erst nach Rocker-Mitte. (Der Taster selbst ist schon der Totmann.)
-* **LED**: gruen = AUTO/Autosteer aktiv, amber = MAN, rot = aus/Ueberlast (Kickout).
+* **LED** (entschieden): **gruen** = AUTO/Autosteer aktiv, **amber** = MAN, **rot** = Ueberlast
+  (Kickout), **aus** = AUTO und Lenkung aus (Hold/Bereit) - der User sieht, dass er den
+  Steer-Knopf druecken muss. "Aus" braucht einen neuen `SteerState::STEER_OFF` (Farbe OFF,
+  SOLID) in `LEDManagerFSM` (Enum + `steerStateMap` + `stateNames[]`), siehe HM5.
 
 ### 9.2 Eingaenge (Pins bleiben unveraendert - Hardware ist gleich)
 
@@ -342,17 +348,17 @@ Speed-Gate intern weiterlaeuft.
   **Wichtig**: `TractorCANDriver::handleKickout()` ist leer (Z. 1188-1191) und
   `AutosteerProcessor` ruft `emergencyStop()` nur bei `steerState == 0` - in MAN muss der
   Hand-Mode den Motor bei Kickout selbst mit `enable(false)` freigeben.
-* **PWM / DRV8701**: `enable(true)` + `setPWM(0)` setzt **beide** PWM-Pins auf 0
-  (`PWMMotorDriver::setPWM`, Coast- und Brake-Zweig bei 0 identisch), nSLEEP bleibt HIGH.
-  Ob das die Motorklemmen **kurzschliesst (Halten)** oder **freigibt (Coast)**, entscheidet
-  die DRV8701-Beschaltung, nicht die Firmware -> **am Pruefstand messen**. Falls Coast:
-  Halten braucht einen eigenen Zustand im `PWMMotorDriver` (z. B. beide Eingaenge HIGH =
-  Bremse bei IN1/IN2-Treibern) - kleiner Haken, danach erst Kickout per Strom moeglich
-  (Bremsstrom im Shunt).
+* **PWM / DRV8701** (entschieden: Reibung reicht): `enable(true)` + `setPWM(0)` setzt beide
+  PWM-Pins auf 0 (`PWMMotorDriver::setPWM`, Coast- und Brake-Zweig bei 0 identisch), nSLEEP
+  bleibt HIGH -> der Motor ist stromlos/frei, die **Motorreibung** haelt das Lenkrad.
+  Kein Hold-Zustand im Treiber noetig (die offene Frage aus 9.8 ist damit erledigt).
+  Folge: im Halten gibt es (im Coast-Fall) keinen Strom -> kein "Reingreif"-Kickout; das
+  braucht es auch nicht, weil der Motor nicht gegen die Hand arbeitet. Der Strom-Kickout
+  wirkt weiter im Antrieb (Rocker gedrueckt).
 * **Kickout in MAN** bleibt aktiv (Entscheidung 4.4): `wantsDrive()`/`wantsHold()` sind bei
-  `kickoutMonitor->hasKickout()` false; nach dem Auto-Clear laeuft der Antrieb weiter, wenn
-  der Rocker noch gedrueckt ist. Fuer das **Halten** ist ein Latch noetig (Slip -> aus ->
-  Slip weg, weil aus -> wieder an = Flattern) - siehe 9.8.
+  `kickoutMonitor->hasKickout()` false; danach kommt das Halten bzw. der Antrieb **zurueck**
+  (Entscheidung 1: "halten"). Fuer das Halten braucht es einen Waechter gegen Flattern
+  (Slip -> aus -> Slip weg, weil aus -> wieder an -> Slip ...) - siehe 9.8 Punkt 1.
 
 ### 9.6 Konfiguration, EEPROM, Web
 
@@ -384,40 +390,45 @@ Link in `TouchFriendlyHomePage.h` **und** `SimpleHomePage.h` (zwei getrennte Lis
 | HM2e | `updateMotorControl()` Z. 2037 | `if (handMode.isManual()) shouldBeActive = handMode.wantsDrive();` |
 | HM2f | `updateMotorControl()` nach Z. 2147 | `if (handMode.isManual()) pwmDrive = handMode.getRawDrive();` |
 | HM2g | `updateMotorControl()` Disable-Zweig Z. 2081-2093 | Halten: `enable(handMode.wantsHold())` statt `enable(false)`; bei Kickout `enable(false)` |
-| HM2h | `AutosteerProcessor.cpp` LED-Block Z. 1104-1123 | LED: Kickout = ROT, MAN = AMBER, sonst wie heute (GRUEN/AMBER) |
+| HM2h | `AutosteerProcessor.cpp` LED-Block Z. 1104-1123 | LED: Kickout = ROT, MAN = AMBER, AUTO+aus = `STEER_OFF`, AUTO+aktiv = GRUEN |
 | HM2i | `emergencyStop()` | `handMode.abort();` |
 | HM3 | `SimpleWebManager.cpp` | `begin()` | `/handmode`, `/api/handmode/status`, `/api/handmode/config` |
 | HM4 | `TouchFriendlyHomePage.h`, `SimpleHomePage.h` | Navigation | Link auf `/handmode` |
+| HM5 | `LEDManagerFSM.h` / `.cpp` | Enum, `steerStateMap`, `stateNames[]` | neuer Zustand `STEER_OFF` (OFF, SOLID) - Achtung: `stateNames[]` in `transitionSteerState()` ist nach dem Enum indiziert |
 | – | `web_pages/TouchFriendlyHandModePage.h` | neu | Seite inkl. A12-Rohwert |
 | – | `lib/aio_config/EEPROMLayout.h` | Adresse + Kommentar | `HANDMODE_CONFIG_ADDR` |
-| (offen) | `PWMMotorDriver.cpp` | `setPWM(0)` / neue Hold-Methode | nur falls der Pruefstand "Coast" zeigt (9.5) |
 
-`KickoutMonitor`, `ADProcessor`, `MotorDriverManager` bleiben unangetastet.
+`KickoutMonitor`, `ADProcessor`, `MotorDriverManager`, `PWMMotorDriver` bleiben unangetastet
+(Entscheidung 2: Halten = Reibung, `setPWM(0)` bleibt wie es ist).
 
-### 9.8 Offene Punkte (vor dem Coden zu klaeren)
+### 9.8 Offene Punkte
 
-1. **Halten nach Kickout**: Latch (nach Slip/Strom bleibt das Halten aus, bis der Rocker
-   gedrueckt wird oder der Modusschalter AUTO->MAN->AUTO lief) oder automatisch wieder an?
-   Empfehlung: Latch - sonst Flattern (Slip weg, weil Motor aus -> sofort wieder an -> Slip).
-2. **DRV8701 bei PWM 0**: Coast oder Bremse? Pruefstand (9.5). Davon haengt ab, ob der
-   PWM-Motor ueberhaupt halten kann und ob der Strom-Kickout beim Reingreifen ausloest.
-3. **LED im AUTO-Leerlauf/Hold**: gruen = aktiv, amber = MAN, rot = aus/Ueberlast - und was
-   im AUTO-Hold (weder aktiv noch MAN)? Vorschlag: amber (wie "bereit").
-4. **Halten ab Boot** (Hand-Mode an, Modusschalter AUTO): Motor sofort halten? Vorschlag: ja.
+Entschieden (2026-12-26): Halten = Reibung, `PWM 0` bleibt (2); LED aus im AUTO-Hold (3);
+Halten ab Boot = ja (4); Halten/Antrieb kommt nach Kickout zurueck (1).
+
+**Noch offen (nur ein Punkt):**
+
+1. **Waechter fuer das Wiedereinschalten des Haltens nach Kickout.** Keya-Slip prueft nur,
+   solange `enabled` ist (`TractorCANDriver.cpp:422`): Kickout -> `enable(false)` -> Slip
+   weg -> Kickout wird automatisch geloescht -> Halten wieder an -> Slip ... (Flattern im
+   Millisekunden-Bereich, weil `KickoutMonitor::process()` im EVERY_LOOP laeuft).
+   Vorschlag: Halten erst wieder einschalten, wenn der Lenkwinkel `X` ms ruhig war
+   (z. B. 300 ms, Aenderung < 0,5 Grad, aus `adProcessor.getWASAngle()` / `actualAngle`)
+   und/oder mindestens `Y` ms (z. B. 1000 ms) seit dem Kickout vergangen sind.
 
 ### 9.9 Pruefstand-Liste (Hardware, vor dem Coden/Feldtest)
 
 1. D3-Polaritaet + Failsafe (offen = AUTO), Entprellung.
 2. A12-Pegel links/Mitte/rechts messen -> Schwellen in `HandModeTuning` setzen.
-3. Keya: `enabled` + 0 rpm -> haelt der Motor? Slip/Strom-Kickout beim Reingreifen?
-   Kommt das Halten nach dem Kickout zurueck bzw. bleibt es aus (9.8 Punkt 1)?
-4. DRV8701: `enabled` + PWM 0 -> Rad frei oder fest? (Coast/Brake, 9.5)
+3. Keya: `enabled` + 0 rpm -> haelt der Motor (bzw. reicht die Reibung)? Slip/Strom-Kickout
+   beim Reingreifen? Kommt das Halten zurueck, ohne zu flattern (9.8 Punkt 1)?
+4. DRV8701: `enabled` + PWM 0 -> Rad bleibt durch Reibung stehen? (Coast akzeptiert)
 5. Rampe/minPWM im Handbetrieb: 500 ms Rampe, Ausgabe = handPwm + minPWM.
 6. PGN 222: AOG nudged links/rechts je Klick (Anzeige/Log), genau ein Schritt pro Klick.
 7. AUTO->MAN: AOG-Autosteer geht aus (PGN 253 Flanke); MAN->AUTO: erst nach D2
    offen->zu (Switch-Modus) bzw. Tastendruck (Button-Modus) wieder scharf.
 8. Laufzeit 10 s + Mitte-Bedingung; Kickout im Antrieb (weiterlaufen nach Clear);
-   LED-Zustaende gruen/amber/rot.
+   LED-Zustaende gruen / amber / rot / aus.
 
 
 
