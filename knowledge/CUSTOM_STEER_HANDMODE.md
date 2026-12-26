@@ -6,7 +6,7 @@
 > Aufwand** wieder einbaubar. Der Aufwand wird **hier** und in `tools/custom/` bezahlt -
 > nicht im Kopf.
 
-**Version 1.6.0 · 2026-12-26 · Basis `upstream/main@2551bff` + PR #63 `cff8947` · Firmware 26.6.2**
+**Version 1.7.0 · 2026-12-26 · Basis `upstream/main@2551bff` + PR #63 `cff8947` · Firmware 26.6.2**
 Aenderung 1.1.0: Planung Hand-Mode aufgenommen (Abschnitt 9), Hakenliste verfeinert.
 Aenderung 1.2.0: Entscheidungen 1-4 eingearbeitet (LED aus im AUTO-Hold, Halten = Reibung,
 Halten ab Boot, Halten kommt nach Kickout zurueck), HM5 (`LEDManagerFSM` `STEER_OFF`),
@@ -21,6 +21,9 @@ Aenderung 1.5.0: 9.10 Web/Homepage-Einbindung (Navigation + Status-Karte + Seite
 HM3 auf `setupRoutes()` korrigiert.
 Aenderung 1.6.0: 9.11 Ein-/Ausschalten (Laufzeit-Flag `enabled` primaer, optionaler
 Build-Schalter `AIO_EXCLUDE_HANDMODE`, Status-JSON um `available`/`enabled`).
+Aenderung 1.7.0: Build-Schalter **verworfen** (Entscheidung 2026-12-26) - 9.11 ist jetzt nur
+noch das Laufzeit-Flag `enabled` (eine Firmware fuer alle Boards), kein `available` im
+Status-JSON, kein Ausblenden auf der Startseite.
 
 ## STAND-Block
 
@@ -489,12 +492,13 @@ Speichern per POST `/api/handmode/config` mit Rueckmeldung wie in der Work-Switc
 Haken: **HM4** = Navigation + Karte + JS in `TouchFriendlyHomePage.h` + eine Zeile in
 `SimpleHomePage.h`; **HM3** = Routen in `SimpleWebManager::setupRoutes()`.
 
-### 9.11 Ein-/Ausschalten: Laufzeit-Flag (Web) + optionaler Build-Schalter
+### 9.11 Ein-/Ausschalten: nur Laufzeit-Flag (Web/EEPROM)
 
-**Primaer: Laufzeit-Flag `enabled`** (EEPROM-Block, Default **aus**, Seite `/handmode`).
+**Entscheidung 2026-12-26: kein Build-Schalter.** Ein `AIO_EXCLUDE_HANDMODE` o. ae. wird
+nicht eingebaut (verworfen) - eine Firmware fuer alle Boards, geschaltet wird auf dem Geraet.
 
-* **Eine Firmware fuer alle Boards**; nach dem Flashen entscheidet das Geraet (Web-Seite,
-  EEPROM bleibt bei OTA erhalten).
+* `enabled` im EEPROM-Block (Default **aus**), Schalter auf der Seite `/handmode`;
+  bleibt bei OTA erhalten. **Eine Firmware fuer alle Boards.**
 * Bei `enabled == false`: `HandMode::process()` steigt sofort aus (kein `pinMode` auf D3,
   keine D2-Auswertung, kein Nudge, kein Halten, keine LED-Ueberschreibung); alle Haken
   liefern `false` (`isManual()`, `wantsHold()`, `blocksArming()`, `overrideMotor()`) ->
@@ -502,29 +506,11 @@ Haken: **HM4** = Navigation + Karte + JS in `TouchFriendlyHomePage.h` + eine Zei
 * Schutz auf einem "normalen" Board: `init()` verweigert bei Konflikten
   (`pressureSensor`, `jdPWMEnabled`, `shaftEncoder`, `turnSensorType` Druck/JD-PWM) mit
   Hardware-Popup (9.2) - ein versehentliches Aktivieren laeuft ins Leere bzw. meldet sich.
+* Startseite: die Karte ist immer da und zeigt bei `enabled == false` grau
+  "aus (deaktiviert)". Kein Ausblenden, kein `available` im Status-JSON, keine `#if`s.
 
-**Optional: Build-Schalter `AIO_EXCLUDE_HANDMODE`** (Konvention des geplanten
-Custom-Firmware-Builders: `AIO_EXCLUDE_*`, Default = enthalten, siehe
-`docs/Custom_Firmware_Builder_Architecture.md`; die zweite Konvention sind die Log-Schalter
-`AIO_HR_LOG` / `AIO_IMU_LOG`, "default 0 = aus", `docs/LOGGING_AND_DIAGNOSTICS.md`).
-
-* Wirkung: `HandMode.h/.cpp` werden zu No-op-Stubs (wie im Builder-Doc vorgesehen:
-  "Stub classes ... avoids scattering #ifdef at every call site") - die Haken in
-  `AutosteerProcessor` bleiben unveraendert, weil der Stub `false` liefert.
-  Die drei Routen in `SimpleWebManager` entfallen
-  (`#if !defined(AIO_EXCLUDE_HANDMODE)` innerhalb der HM3-Klammern).
-* Startseite: der Seiteninhalt ist ein Raw-String (`R"rawliteral(...)"`), dort sind keine
-  `#if`s moeglich. Loesung ohne Praeprozessor: `/api/handmode/status` liefert
-  `"available": false`, wenn der Build den Hand-Mode nicht enthaelt; das JS blendet Karte
-  und Nav-Eintrag aus (Nav-`<li>` bekommt dafuer `id="navHandmode"`).
-* Nutzen: "sauberes" Image ohne Hand-Mode (spaeter fuer den Builder), etwas kleiner.
-  Fuer den taeglichen Gebrauch nicht noetig - das Laufzeit-Flag reicht.
-
-**Nicht empfohlen:** Aktivierung *nur* per Build-Flag (zwei `.hex`-Dateien, Verwechselungs-
-gefahr beim OTA, im Feld nicht umschaltbar).
-
-Status-JSON (`/api/handmode/status`) enthaelt dafuer: `available`, `enabled`, `mode`,
-`rockerRaw`, `rockerState`, `armed`, `drive`, `hold`, `kickout`, `runMsLeft`, `current`.
+Status-JSON (`/api/handmode/status`): `enabled`, `mode`, `rockerRaw`, `rockerState`,
+`armed`, `drive`, `hold`, `kickout`, `runMsLeft`, `current`.
 
 
 
