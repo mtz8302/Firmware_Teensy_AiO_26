@@ -6,7 +6,8 @@
 > Aufwand** wieder einbaubar. Der Aufwand wird **hier** und in `tools/custom/` bezahlt -
 > nicht im Kopf.
 
-**Version 1.0.0 · 2026-12-26 · Basis `upstream/main@2551bff` + PR #63 `cff8947` · Firmware 26.6.2**
+**Version 1.1.0 · 2026-12-26 · Basis `upstream/main@2551bff` + PR #63 `cff8947` · Firmware 26.6.2**
+Aenderung 1.1.0: Planung Hand-Mode aufgenommen (Abschnitt 9), Hakenliste verfeinert.
 
 ## STAND-Block
 
@@ -256,6 +257,167 @@ Stelle **veraltet** (nennt A0-A3, Steer 32, Remote 36) - der Code gilt.
 2. `lib/aio_custom/`, `tools/custom/`, dieses Dokument, `custom/patches/` loeschen.
 3. `.gitignore`-Block "steer_handmode" entfernen, `Version.h`-Suffix entfernen.
 4. `git diff <Basis> --stat` muss leer sein.
+
+## 9. Planung Hand-Mode (besprochen 2026-12-26; Umsetzung wartet auf die Hardware)
+
+### 9.1 Szenario (verbindlich)
+
+* **AUTO** (Modusschalter D3 = AUTO): Autosteer laeuft normal. Klick auf (1)-0-(1) (A12)
+  sendet **ein** PGN-222-Telegramm an AgOpenGPS (wie der ESP32-Section-Controller) -> AOG
+  nudged die Linie (`trk.NudgeTrack`, Schrittweite = AOG "Nudge Distance",
+  `setAS_snapDistance * 0.01 m`). Kein Motoreingriff, kein Repeat (1 Telegramm je Klick).
+  Nudge wird **immer** gesendet, unabhaengig von Engage/Netz (SC macht es genauso).
+* **MAN** (D3 = MAN): AOG-Autosteer geht aus (PGN 253 `steerSwitchHigh`), der Motor folgt
+  direkt dem (1)-0-(1): links/rechts so lange gedrueckt, Mitte = Stop. Hand-PWM im Web
+  einstellbar. Steer-Taster (D2) ist in MAN wirkungslos.
+* **MAN -> AUTO**: Modul meldet weiter "disarmed". Im **Switch-Modus** (klappbarer
+  Lenkradmotor: D2 = Schalter, geschlossen wenn der Motor am Lenkrad ist, plus Oeffner-Taster
+  in Reihe) gilt D2 als **offen**, bis er wirklich offen und danach wieder geschlossen war
+  (Latch `WAIT_OPEN -> WAIT_CLOSED`). Im **Button-Modus** (Keya/CAN) kein Latch - D2 druecken
+  schaltet scharf.
+* **Halten**: Sobald Hand-Mode aktiviert ist, wird der Motor zwischen den Fahrphasen nicht
+  abgeschaltet, sondern mit **PWM 0 weiterbestromt** (Halten), damit sich das Lenkrad nicht
+  frei dreht (Motor sitzt auf der Lenksaeule). Ein Kickout (Slip/Strom) nimmt das Halten
+  zurueck ("Motor geht aus, wenn der User ins Lenkrad greift").
+* **Laufzeitbegrenzung**: Hand-Antrieb max. `maxRunS` (Default 10 s) je Druck; danach Stop,
+  erneutes Fahren erst nach Rocker-Mitte. (Der Taster selbst ist schon der Totmann.)
+* **LED**: gruen = AUTO/Autosteer aktiv, amber = MAN, rot = aus/Ueberlast (Kickout).
+
+### 9.2 Eingaenge (Pins bleiben unveraendert - Hardware ist gleich)
+
+| Signal | Pin | Verdrahtung | Erkennung |
+|---|---|---|---|
+| (1)-0-(1) | A12 (`KICKOUT_A_PIN`) | Spannungsteiler, 3 Pegel | `adProcessor.getKickoutAnalog()` (roh 0..4095, 100 Hz) + Hysterese + 50 ms |
+| AUTO/MAN | D3 (`KICKOUT_D_PIN`) | Schalter gegen GND, Pullup | LOW = MAN, HIGH/offen = AUTO (Failsafe), 50 ms |
+| Steer-Taster/Schalter | D2 (`STEER_PIN`) | unveraendert | wie heute |
+| Lenkwinkel / Strom | A15 / A13 | unveraendert | wie heute |
+
+Schwellen stehen **an einer Stelle** in `lib/aio_custom/HandMode.h` (`namespace HandModeTuning`,
+Werte + Hysterese + Entprellzeit); `/handmode` zeigt den **Rohwert** von A12 live an.
+Pflicht-Konfiguration: `pressureSensor`, `jdPWMEnabled`, `shaftEncoder` = aus,
+`turnSensorType` nicht Druck/JD-PWM (sonst Fehl-Kickout bzw. Rockerspannung in PGN 250),
+`currentSensor` beim PWM-Motor = an. `init()` prueft das und verweigert sonst (Hardware-Popup).
+
+### 9.3 PGNs
+
+* **222 Nudge** (Modul -> AOG): `{0x80,0x81,0x7E,222,2,1,dir,crc}`, `dir` 0 = links / 1 = rechts,
+  `crc` = Summe Byte 2..6. Genau 1 Telegramm je Druckflanke (Vorbild: ESP32-SC
+  `zAOG_SCfeature_LineNudge.ino`). AOG prueft bei 222 kein Source-Byte, CRC allgemein
+  (`UDPComm.Designer.cs`, `case 222`); Wirkung `trk.NudgeTrack(+- setAS_snapDistance*0.01 m)`.
+  Ohne gueltige Spur passiert nichts (harmlos).
+* **253** (Modul -> AOG, 10 Hz, 1:1 mit PGN 254): Byte 11 Bit1 = `steerState`
+  (1 = disarmed -> `steerSwitchHigh = true`). AOG toggelt `btnAutoSteer` bei Flanke, wenn
+  `steerSwitchHigh == isBtnAutoSteerOn` (`CModuleComm.CheckWorkAndSteerSwitch`). Damit
+  schaltet MAN den Autosteer aus, und ein frischer D2-Druck (bzw. Latch-Freigabe) schaltet
+  ihn wieder ein. In der mitgelieferten AOG-Quelle ist `isAutoSteerAuto` fest `true`
+  (`CAHRS.cs:38`; in anderen Versionen Einstellung "AutoSteer Auto On" - muss an sein).
+
+### 9.4 Motorvorgabe: bestehenden Pfad weiterbenutzen (Antwort auf 4.7)
+
+Der Hand-Antrieb speist **nur `pwmDrive`** in `AutosteerProcessor::updateMotorControl()`
+ein - alles andere bleibt der vorhandene Code:
+
+* `pwmDrive = +-handPwm` (links negativ; `handInvert`-Config optional)
+* `pwmDrive += minPWM` (Z. 2150-2157) -> **Ausgabe = handPwm + minPWM** (z.B. 10 + 30 = 40)
+* Begrenzung auf `highPWM` (Z. 2160-2164)
+* Soft-Accel / Richtungswechsel-Erkennung (Z. 2166-2190)
+* Rampe `SOFT_START` / `SOFT_ACCEL` mit den User-Einstellungen (`softStartDurationMs`,
+  Sinus/linear, tempo-abhaengig; bei Stillstand Faktor 2 -> 500 ms werden 1000 ms)
+* `motorDriveDirection`-Invertierung (Z. 2266-2268) - gilt auch fuer den Hand-Antrieb
+* Tiefpass `pwmFilterAlpha` + Mindest-Schwelle `minPWM * pwmMinThresholdPct/100` (Z. 2270-2286)
+* `motorPTR->enable(true); setPWM(filteredMotorPwm)` (Z. 2289-2293)
+* `motorPWM` wird gesetzt -> PGN 253 `pwmDisplay` zeigt den Handwert automatisch
+
+Voraussetzung: `highPWM > 0` (Default 255, sonst "Invalid PWM configuration").
+`shouldBeActive` wird in MAN durch `handMode.wantsDrive()` ersetzt (Netz/Watchdog/Guidance
+spielen in MAN keine Rolle); `shouldSteerBeActive()` wird trotzdem aufgerufen, damit das
+Speed-Gate intern weiterlaeuft.
+
+### 9.5 Halten mit PWM 0 und Kickout (Stand der Pruefung)
+
+* **Keya (CAN)**: `enable(true)` + `setPWM(0)` -> Firmware sendet Enable + Speed 0 (20 ms) ->
+  Keya haelt aktiv. Slip ist aktiv, weil `checkKeyaMotorSlip()` `enabled` verlangt
+  (`TractorCANDriver.cpp:422`; Toleranz 10 rpm, 8 Zaehler) - zusaetzlich Strom-Kickout
+  (`getKeyaCurrentX32`, Schwelle 0..255 ~ 0..8 A).
+  **Wichtig**: `TractorCANDriver::handleKickout()` ist leer (Z. 1188-1191) und
+  `AutosteerProcessor` ruft `emergencyStop()` nur bei `steerState == 0` - in MAN muss der
+  Hand-Mode den Motor bei Kickout selbst mit `enable(false)` freigeben.
+* **PWM / DRV8701**: `enable(true)` + `setPWM(0)` setzt **beide** PWM-Pins auf 0
+  (`PWMMotorDriver::setPWM`, Coast- und Brake-Zweig bei 0 identisch), nSLEEP bleibt HIGH.
+  Ob das die Motorklemmen **kurzschliesst (Halten)** oder **freigibt (Coast)**, entscheidet
+  die DRV8701-Beschaltung, nicht die Firmware -> **am Pruefstand messen**. Falls Coast:
+  Halten braucht einen eigenen Zustand im `PWMMotorDriver` (z. B. beide Eingaenge HIGH =
+  Bremse bei IN1/IN2-Treibern) - kleiner Haken, danach erst Kickout per Strom moeglich
+  (Bremsstrom im Shunt).
+* **Kickout in MAN** bleibt aktiv (Entscheidung 4.4): `wantsDrive()`/`wantsHold()` sind bei
+  `kickoutMonitor->hasKickout()` false; nach dem Auto-Clear laeuft der Antrieb weiter, wenn
+  der Rocker noch gedrueckt ist. Fuer das **Halten** ist ein Latch noetig (Slip -> aus ->
+  Slip weg, weil aus -> wieder an = Flattern) - siehe 9.8.
+
+### 9.6 Konfiguration, EEPROM, Web
+
+EEPROM-Block bei `HANDMODE_CONFIG_ADDR` (freier Bereich 1756..1999, eigenes Magic/Ver,
+**kein** `EEPROM_VERSION`-Bump - ein Bump loescht alle Config-Bloecke):
+
+| Feld | Typ | Default | Bedeutung |
+|---|---|---|---|
+| `enabled` | bool | **aus** | Hand-Mode-Feature an (inkl. Halten) |
+| `handPwm` | uint8 | 30 | Vorgabe vor minPWM (Ausgabe = Wert + minPWM) |
+| `maxRunS` | uint8 | 10 | Laufzeitbegrenzung je Druck (0 = aus) |
+| `modeInvert` | bool | false | Polaritaet D3 tauschen |
+| `nudgeInvert` | bool | false | links/rechts beim Nudge tauschen |
+| `handInvert` | bool | false | links/rechts beim Hand-Antrieb tauschen |
+
+Web: Seite `/handmode` (neu) + `/api/handmode/status` + `/api/handmode/config`. Status zeigt
+Modus, Rocker roh + erkannt, wantsDrive/wantsHold, Laufzeit, Strom, Kickout.
+Link in `TouchFriendlyHomePage.h` **und** `SimpleHomePage.h` (zwei getrennte Listen).
+
+### 9.7 Hakenliste (final geplant; verfeinert Abschnitt 4)
+
+| ID | Datei | Stelle | Aenderung |
+|---|---|---|---|
+| HM1 | `src/main.cpp` | nach Motor-Driver-Init + Scheduler | `handMode.init()`, Task (100 Hz) |
+| HM2a | `AutosteerProcessor.cpp` | Button-Block (~Z. 757) | in MAN `buttonEdge=false; canEngagePressed=false;` (Events werden konsumiert) |
+| HM2b | `AutosteerProcessor.cpp` | Switch-Block (~Z. 807) | `if (handMode.blocksArming()) switchOn = false;` (Latch 9.1) |
+| HM2c | `AutosteerProcessor.cpp` | Guidance-Block (~Z. 900) | `if (guidanceActive && !handMode.isManual())` |
+| HM2d | `AutosteerProcessor.cpp` | vor `updateMotorControl()` (Z. 1100) | in MAN `steerState=1` + `sendPGN253()` bei Wechsel |
+| HM2e | `updateMotorControl()` Z. 2037 | `if (handMode.isManual()) shouldBeActive = handMode.wantsDrive();` |
+| HM2f | `updateMotorControl()` nach Z. 2147 | `if (handMode.isManual()) pwmDrive = handMode.getRawDrive();` |
+| HM2g | `updateMotorControl()` Disable-Zweig Z. 2081-2093 | Halten: `enable(handMode.wantsHold())` statt `enable(false)`; bei Kickout `enable(false)` |
+| HM2h | `AutosteerProcessor.cpp` LED-Block Z. 1104-1123 | LED: Kickout = ROT, MAN = AMBER, sonst wie heute (GRUEN/AMBER) |
+| HM2i | `emergencyStop()` | `handMode.abort();` |
+| HM3 | `SimpleWebManager.cpp` | `begin()` | `/handmode`, `/api/handmode/status`, `/api/handmode/config` |
+| HM4 | `TouchFriendlyHomePage.h`, `SimpleHomePage.h` | Navigation | Link auf `/handmode` |
+| – | `web_pages/TouchFriendlyHandModePage.h` | neu | Seite inkl. A12-Rohwert |
+| – | `lib/aio_config/EEPROMLayout.h` | Adresse + Kommentar | `HANDMODE_CONFIG_ADDR` |
+| (offen) | `PWMMotorDriver.cpp` | `setPWM(0)` / neue Hold-Methode | nur falls der Pruefstand "Coast" zeigt (9.5) |
+
+`KickoutMonitor`, `ADProcessor`, `MotorDriverManager` bleiben unangetastet.
+
+### 9.8 Offene Punkte (vor dem Coden zu klaeren)
+
+1. **Halten nach Kickout**: Latch (nach Slip/Strom bleibt das Halten aus, bis der Rocker
+   gedrueckt wird oder der Modusschalter AUTO->MAN->AUTO lief) oder automatisch wieder an?
+   Empfehlung: Latch - sonst Flattern (Slip weg, weil Motor aus -> sofort wieder an -> Slip).
+2. **DRV8701 bei PWM 0**: Coast oder Bremse? Pruefstand (9.5). Davon haengt ab, ob der
+   PWM-Motor ueberhaupt halten kann und ob der Strom-Kickout beim Reingreifen ausloest.
+3. **LED im AUTO-Leerlauf/Hold**: gruen = aktiv, amber = MAN, rot = aus/Ueberlast - und was
+   im AUTO-Hold (weder aktiv noch MAN)? Vorschlag: amber (wie "bereit").
+4. **Halten ab Boot** (Hand-Mode an, Modusschalter AUTO): Motor sofort halten? Vorschlag: ja.
+
+### 9.9 Pruefstand-Liste (Hardware, vor dem Coden/Feldtest)
+
+1. D3-Polaritaet + Failsafe (offen = AUTO), Entprellung.
+2. A12-Pegel links/Mitte/rechts messen -> Schwellen in `HandModeTuning` setzen.
+3. Keya: `enabled` + 0 rpm -> haelt der Motor? Slip/Strom-Kickout beim Reingreifen?
+   Kommt das Halten nach dem Kickout zurueck bzw. bleibt es aus (9.8 Punkt 1)?
+4. DRV8701: `enabled` + PWM 0 -> Rad frei oder fest? (Coast/Brake, 9.5)
+5. Rampe/minPWM im Handbetrieb: 500 ms Rampe, Ausgabe = handPwm + minPWM.
+6. PGN 222: AOG nudged links/rechts je Klick (Anzeige/Log), genau ein Schritt pro Klick.
+7. AUTO->MAN: AOG-Autosteer geht aus (PGN 253 Flanke); MAN->AUTO: erst nach D2
+   offen->zu (Switch-Modus) bzw. Tastendruck (Button-Modus) wieder scharf.
+8. Laufzeit 10 s + Mitte-Bedingung; Kickout im Antrieb (weiterlaufen nach Clear);
+   LED-Zustaende gruen/amber/rot.
 
 
 
