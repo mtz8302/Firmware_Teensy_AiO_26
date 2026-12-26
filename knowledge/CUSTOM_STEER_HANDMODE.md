@@ -6,7 +6,7 @@
 > Aufwand** wieder einbaubar. Der Aufwand wird **hier** und in `tools/custom/` bezahlt -
 > nicht im Kopf.
 
-**Version 1.4.0 · 2026-12-26 · Basis `upstream/main@2551bff` + PR #63 `cff8947` · Firmware 26.6.2**
+**Version 1.5.0 · 2026-12-26 · Basis `upstream/main@2551bff` + PR #63 `cff8947` · Firmware 26.6.2**
 Aenderung 1.1.0: Planung Hand-Mode aufgenommen (Abschnitt 9), Hakenliste verfeinert.
 Aenderung 1.2.0: Entscheidungen 1-4 eingearbeitet (LED aus im AUTO-Hold, Halten = Reibung,
 Halten ab Boot, Halten kommt nach Kickout zurueck), HM5 (`LEDManagerFSM` `STEER_OFF`),
@@ -17,6 +17,8 @@ ROT nie gesetzt); offen nur noch LED-Umsetzung + D2-Wirkung in MAN ohne Kickout.
 Aenderung 1.4.0: **Planung abgeschlossen** - letzte zwei Punkte bestaetigt (HM5 "aus"/"rot"
 einbauen, D2 in MAN ohne Kickout wirkungslos); Abschnitt 9.8 ist jetzt die
 Entscheidungstabelle. Umsetzung wartet auf die Hardware (9.9).
+Aenderung 1.5.0: 9.10 Web/Homepage-Einbindung (Navigation + Status-Karte + Seite /handmode);
+HM3 auf `setupRoutes()` korrigiert.
 
 ## STAND-Block
 
@@ -413,7 +415,7 @@ Link in `TouchFriendlyHomePage.h` **und** `SimpleHomePage.h` (zwei getrennte Lis
 | HM2g | `updateMotorControl()` Disable-Zweig Z. 2081-2093 | Halten: `enable(handMode.wantsHold())` statt `enable(false)`; bei Kickout `enable(false)` |
 | HM2h | `AutosteerProcessor.cpp` LED-Block Z. 1104-1123 | LED: Kickout = ROT, MAN = AMBER, AUTO+aus = `STEER_OFF`, AUTO+aktiv = GRUEN |
 | HM2i | `emergencyStop()` | `handMode.abort();` |
-| HM3 | `SimpleWebManager.cpp` | `begin()` | `/handmode`, `/api/handmode/status`, `/api/handmode/config` |
+| HM3 | `SimpleWebManager.cpp` | `setupRoutes()` (Z. 270) | `/handmode`, `/api/handmode/status`, `/api/handmode/config` |
 | HM4 | `TouchFriendlyHomePage.h`, `SimpleHomePage.h` | Navigation | Link auf `/handmode` |
 | HM5 | `LEDManagerFSM.h` / `.cpp` | Enum, `steerStateMap`, `stateNames[]` | neuer Zustand `STEER_OFF` (OFF, SOLID) - Achtung: `stateNames[]` in `transitionSteerState()` ist nach dem Enum indiziert |
 | – | `web_pages/TouchFriendlyHandModePage.h` | neu | Seite inkl. A12-Rohwert |
@@ -456,6 +458,34 @@ danach Code in der Reihenfolge HM1 -> HM2a-i -> HM5 -> HM3/HM4.
    offen->zu (Switch-Modus) bzw. Tastendruck (Button-Modus) wieder scharf.
 8. Laufzeit 10 s + Mitte-Bedingung; Kickout im Antrieb (weiterlaufen nach Clear);
    LED-Zustaende gruen / amber / rot / aus.
+
+### 9.10 Web/Homepage-Einbindung
+
+Startseite `/` = `TouchFriendlyHomePage.h` (`SimpleWebManager::sendTouchHomePage`). Zwei Teile:
+
+1. **Navigation** (`<nav class="nav-menu">`, Liste `<li><a href=...>` mit Inline-SVG):
+   neuer Eintrag **Hand Mode** -> `/handmode`, direkt nach `Work Switch` (beides
+   Schalter-Themen), Icon als 24x24-SVG im Stil der anderen Eintraege.
+2. **Status-Karte** (read-only, Muster "WiFi Module"-Karte): `<h2>Hand Mode</h2>` +
+   `<div class="card" id="handmode-card">` mit
+   - Badge Modus (`AUTO` / `MAN`),
+   - Zustand mit **denselben Farben wie die LED**: gruen = AUTO aktiv, amber = MAN armiert,
+     rot = Kickout/nicht armiert, grau = AUTO und Lenkung aus,
+   - Detailzeile (A12 roh, Hand-PWM, Laufzeit),
+   - Button `Settings` -> `/handmode`.
+   Aktualisierung per `fetch('/api/handmode/status')` im 1-s-Takt (wie `loadModules` alle
+   15 s); `TelemetryWebSocket` (Port 8082) bleibt unveraendert - kein Eingriff noetig.
+
+`SimpleHomePage.h` (Alt-Seite) bekommt nur eine Zeile `<li><a href='/handmode'>Hand Mode</a></li>`.
+
+Konfigurationsseite `/handmode` (neues File `web_pages/TouchFriendlyHandModePage.h`) nach dem
+Muster von `TouchFriendlyAnalogWorkSwitchPage.h`: `<h1>Hand Mode</h1>`, Zurueck-Button `/`,
+Statusblock (Modus, Rocker + A12 roh, armiert ja/nein, Kickout, Laufzeit, Strom), Formular
+(Enable, Hand-PWM 0..255 mit Hinweis "Ausgabe = Wert + minPWM", maxRunS, Invert-Flags),
+Speichern per POST `/api/handmode/config` mit Rueckmeldung wie in der Work-Switch-Seite.
+
+Haken: **HM4** = Navigation + Karte + JS in `TouchFriendlyHomePage.h` + eine Zeile in
+`SimpleHomePage.h`; **HM3** = Routen in `SimpleWebManager::setupRoutes()`.
 
 
 
