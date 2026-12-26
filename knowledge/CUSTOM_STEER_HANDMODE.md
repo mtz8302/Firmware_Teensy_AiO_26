@@ -6,11 +6,14 @@
 > Aufwand** wieder einbaubar. Der Aufwand wird **hier** und in `tools/custom/` bezahlt -
 > nicht im Kopf.
 
-**Version 1.2.0 · 2026-12-26 · Basis `upstream/main@2551bff` + PR #63 `cff8947` · Firmware 26.6.2**
+**Version 1.3.0 · 2026-12-26 · Basis `upstream/main@2551bff` + PR #63 `cff8947` · Firmware 26.6.2**
 Aenderung 1.1.0: Planung Hand-Mode aufgenommen (Abschnitt 9), Hakenliste verfeinert.
 Aenderung 1.2.0: Entscheidungen 1-4 eingearbeitet (LED aus im AUTO-Hold, Halten = Reibung,
 Halten ab Boot, Halten kommt nach Kickout zurueck), HM5 (`LEDManagerFSM` `STEER_OFF`),
 Waechter gegen Flattern als einziger offener Punkt.
+Aenderung 1.3.0: Kickout-Verhalten neu festgelegt (Lenkung aus bis D2 neu armiert, kein
+automatisches Wiedereinschalten); LED-Befund im Code aufgenommen (heute GELB statt AUS,
+ROT nie gesetzt); offen nur noch LED-Umsetzung + D2-Wirkung in MAN ohne Kickout.
 
 ## STAND-Block
 
@@ -280,14 +283,23 @@ Stelle **veraltet** (nennt A0-A3, Steer 32, Remote 36) - der Code gilt.
   schaltet scharf.
 * **Halten**: Sobald Hand-Mode aktiviert ist, wird der Motor zwischen den Fahrphasen nicht
   abgeschaltet, sondern mit **PWM 0 weiterbestromt** (Halten), damit sich das Lenkrad nicht
-  frei dreht (Motor sitzt auf der Lenksaeule). Ein Kickout (Slip/Strom) nimmt das Halten
-  zurueck ("Motor geht aus, wenn der User ins Lenkrad greift").
+  frei dreht (Motor sitzt auf der Lenksaeule).
+* **Kickout in MAN** (entschieden 2026-12-26): Ueberlast beim Fahren **oder** Reingreifen
+  ins Lenkrad (Keya-Slip) -> **Lenkung aus** (Motor frei, `enable(false)`). Sie **bleibt aus,
+  bis der User den Steer-Knopf/Schalter (D2) betaetigt** (kein automatisches Wiedereinschalten).
+  Button-Modus: D2-Druck armiert neu. Switch-Modus: D2 muss offen->zu (gleicher Latch wie
+  beim MAN->AUTO).
 * **Laufzeitbegrenzung**: Hand-Antrieb max. `maxRunS` (Default 10 s) je Druck; danach Stop,
   erneutes Fahren erst nach Rocker-Mitte. (Der Taster selbst ist schon der Totmann.)
-* **LED** (entschieden): **gruen** = AUTO/Autosteer aktiv, **amber** = MAN, **rot** = Ueberlast
-  (Kickout), **aus** = AUTO und Lenkung aus (Hold/Bereit) - der User sieht, dass er den
-  Steer-Knopf druecken muss. "Aus" braucht einen neuen `SteerState::STEER_OFF` (Farbe OFF,
-  SOLID) in `LEDManagerFSM` (Enum + `steerStateMap` + `stateNames[]`), siehe HM5.
+* **LED** (entschieden): **gruen** = AUTO/Autosteer aktiv, **amber** = MAN (armiert),
+  **rot** = Ueberlast/Kickout bzw. nicht neu armiert, **aus** = AUTO und Lenkung aus.
+  **Befund im Code (2026-12-26):** `AutosteerProcessor` setzt heute bei
+  `motorState == DISABLED` `STEER_READY` (GELB), nicht AUS (`AutosteerProcessor.cpp:1104-1123`);
+  `STEER_MALFUNCTION` (ROT) wird nirgends gesetzt; ein `STEER_OFF` gibt es fuer die Steer-LED
+  nicht (nur `IMU_OFF` mit Farbe OFF). Fuer "aus" und "rot" braucht es also HM5
+  (`LEDManagerFSM`: Enum + `steerStateMap` + `stateNames[]`). Falls die LED auf dem Geraet
+  heute wirklich dunkel ist, kommt das aus `LEDManagerFSM::init()` (PCA9685 0x70 /
+  BoardInventory) oder von der Helligkeit, nicht aus dem Steer-Zustand.
 
 ### 9.2 Eingaenge (Pins bleiben unveraendert - Hardware ist gleich)
 
@@ -355,10 +367,16 @@ Speed-Gate intern weiterlaeuft.
   Folge: im Halten gibt es (im Coast-Fall) keinen Strom -> kein "Reingreif"-Kickout; das
   braucht es auch nicht, weil der Motor nicht gegen die Hand arbeitet. Der Strom-Kickout
   wirkt weiter im Antrieb (Rocker gedrueckt).
-* **Kickout in MAN** bleibt aktiv (Entscheidung 4.4): `wantsDrive()`/`wantsHold()` sind bei
-  `kickoutMonitor->hasKickout()` false; danach kommt das Halten bzw. der Antrieb **zurueck**
-  (Entscheidung 1: "halten"). Fuer das Halten braucht es einen Waechter gegen Flattern
-  (Slip -> aus -> Slip weg, weil aus -> wieder an -> Slip ...) - siehe 9.8 Punkt 1.
+* **Kickout -> "Lenkung aus" bis D2** (entschieden 2026-12-26; ersetzt das frueher notierte
+  "Halten kommt automatisch zurueck"):
+  - Latch `armed` in HandMode: armiert beim Boot, beim Moduswechsel und durch D2.
+  - Kickout (`kickoutMonitor->hasKickout()`) -> `armed = false`; `wantsDrive()`/`wantsHold()`
+    false; HandMode setzt selbst `motorPTR->enable(false)` (Keya: `handleKickout()` ist leer;
+    PWM: `handleKickout()` macht es schon).
+  - Neu armieren: Button-Modus = D2-Druck; Switch-Modus = D2 offen->zu (derselbe Latch wie
+    beim MAN->AUTO). In MAN wirkt D2 **nur** auf diesen Latch, nie auf den AOG-Autosteer.
+  - Damit ist das Flattern (Slip -> aus -> Slip weg -> wieder an -> Slip ...) erledigt:
+    kein automatisches Wiedereinschalten mehr.
 
 ### 9.6 Konfiguration, EEPROM, Web
 
@@ -383,7 +401,7 @@ Link in `TouchFriendlyHomePage.h` **und** `SimpleHomePage.h` (zwei getrennte Lis
 | ID | Datei | Stelle | Aenderung |
 |---|---|---|---|
 | HM1 | `src/main.cpp` | nach Motor-Driver-Init + Scheduler | `handMode.init()`, Task (100 Hz) |
-| HM2a | `AutosteerProcessor.cpp` | Button-Block (~Z. 757) | in MAN `buttonEdge=false; canEngagePressed=false;` (Events werden konsumiert) |
+| HM2a | `AutosteerProcessor.cpp` | Button-Block (~Z. 757) | in MAN `buttonEdge=false; canEngagePressed=false;` (Events werden konsumiert) - D2 liest der Hand-Mode selbst (Re-Arm nach Kickout) |
 | HM2b | `AutosteerProcessor.cpp` | Switch-Block (~Z. 807) | `if (handMode.blocksArming()) switchOn = false;` (Latch 9.1) |
 | HM2c | `AutosteerProcessor.cpp` | Guidance-Block (~Z. 900) | `if (guidanceActive && !handMode.isManual())` |
 | HM2d | `AutosteerProcessor.cpp` | vor `updateMotorControl()` (Z. 1100) | in MAN `steerState=1` + `sendPGN253()` bei Wechsel |
@@ -403,18 +421,18 @@ Link in `TouchFriendlyHomePage.h` **und** `SimpleHomePage.h` (zwei getrennte Lis
 
 ### 9.8 Offene Punkte
 
-Entschieden (2026-12-26): Halten = Reibung, `PWM 0` bleibt (2); LED aus im AUTO-Hold (3);
-Halten ab Boot = ja (4); Halten/Antrieb kommt nach Kickout zurueck (1).
+Entschieden (2026-12-26): Halten = Reibung, `PWM 0` bleibt (2); Halten ab Boot = ja (4);
+Kickout -> Lenkung aus bis D2 (ersetzt "Halten kommt automatisch zurueck"); damit ist der
+Flattern-Waechter hinfaellig; LED aus im AUTO-Leerlauf (3) - siehe aber Befund in 9.1.
 
-**Noch offen (nur ein Punkt):**
+**Noch offen:**
 
-1. **Waechter fuer das Wiedereinschalten des Haltens nach Kickout.** Keya-Slip prueft nur,
-   solange `enabled` ist (`TractorCANDriver.cpp:422`): Kickout -> `enable(false)` -> Slip
-   weg -> Kickout wird automatisch geloescht -> Halten wieder an -> Slip ... (Flattern im
-   Millisekunden-Bereich, weil `KickoutMonitor::process()` im EVERY_LOOP laeuft).
-   Vorschlag: Halten erst wieder einschalten, wenn der Lenkwinkel `X` ms ruhig war
-   (z. B. 300 ms, Aenderung < 0,5 Grad, aus `adProcessor.getWASAngle()` / `actualAngle`)
-   und/oder mindestens `Y` ms (z. B. 1000 ms) seit dem Kickout vergangen sind.
+1. **LED "aus"/"rot"**: Der Code setzt heute bei `motorState == DISABLED` GELB
+   (`STEER_READY`), nicht AUS; ROT wird nie gesetzt (Befund in 9.1). Vorschlag: HM5 mit
+   `STEER_OFF` (OFF, SOLID) einbauen und die Zuordnung aus 9.1 anwenden: Kickout bzw. nicht
+   armiert = ROT, AUTO + aus = AUS, MAN armiert = AMBER, AUTO aktiv = GRUEN. Bitte
+   bestaetigen (oder: nur "aus" einbauen, "rot" weglassen).
+2. **D2 in MAN ohne Kickout**: ohne Wirkung (nur nach einem Kickout armieren) - ok?
 
 ### 9.9 Pruefstand-Liste (Hardware, vor dem Coden/Feldtest)
 
